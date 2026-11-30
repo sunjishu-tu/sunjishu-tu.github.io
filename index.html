@@ -75,8 +75,6 @@ details[open] summary:after{content:"－"}
  <label for="date">日期</label><input id="date" type="date">
  <label for="amount">行囊内显示数量</label>
  <input id="amount" type="number" min="0" step="1" inputmode="numeric" placeholder="请输入当前行囊内累计笋数">
- <label for="note">备注（选填）</label>
- <input id="note" type="text" maxlength="120" placeholder="例如：今天掉落偏少、补录昨日数据">
  <button class="primary" id="add">＋ 保存记录</button>
 </section>
 
@@ -405,7 +403,6 @@ $('add').onclick=async()=>{
  try{
   const date=$('date').value;
   const raw=$('amount').value.trim();
-  const note=normalizeNote($('note').value);
 
   if(!date||raw===''||!/^\d+$/.test(raw)){
    alert('请输入有效日期和行囊内当前显示的累计笋数');
@@ -423,7 +420,7 @@ $('add').onclick=async()=>{
   const snapshot=validCounts(old?.bambooCounts)
    ?old.bambooCounts
    :(old?null:bambooCounts);
-  const finalNote=note||(old?normalizeNote(old.note):'');
+  const finalNote=old?normalizeNote(old.note):'';
 
   const draftRecord={
    date,
@@ -441,7 +438,6 @@ $('add').onclick=async()=>{
 
   await putMany(recalculated);
   $('amount').value='';
-  $('note').value='';
   await render();
   showToast(`已保存！${date} 新增 ${savedTarget.count} 笋`);
  }catch(e){
@@ -493,3 +489,4 @@ $('importFile').onchange=async e=>{
 </script>
 </body>
 </html>
+
