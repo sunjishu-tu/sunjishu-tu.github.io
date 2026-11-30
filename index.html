@@ -23,20 +23,8 @@ h1{font-size:27px;margin:5px 0}
 h2{font-size:16px;margin:0 0 15px}
 label{display:block;color:var(--muted);font-size:13px;margin:12px 0 7px}
 input{width:100%;min-width:0;background:#0d1424;border:1px solid #35415a;border-radius:11px;padding:13px;color:white;font-size:16px}
- textarea{
- width:100%;
- min-width:0;
- background:#0d1424;
- border:1px solid #35415a;
- border-radius:11px;
- padding:13px;
- color:white;
- font-size:15px;
- font-family:inherit;
- line-height:1.6;
- resize:vertical;
-}
-button{border:0;border-radius:12px;padding:13px 15px;font-size:15px;font-weight:650;cursor:pointer}
+button{border:0;border-radius:12px;padding:13px 15px;font-size:15px;font-weight:650;cursor:pointer;transition:opacity .15s}
+button:active{opacity:.8}
 .primary{background:var(--accent);color:#17210b;width:100%;margin-top:14px}
 .secondary{background:#26334a;color:#e9eff8}
 .danger{background:transparent;color:#ff9b9b;padding:8px}
@@ -61,8 +49,9 @@ details[open] summary:after{content:"－"}
 .bamboo-field input{padding:11px}
 .bamboo-total{display:flex;justify-content:space-between;align-items:center;margin-top:17px;padding-top:14px;border-top:1px solid var(--line)}
 .bamboo-help{font-size:12px;color:var(--muted);line-height:1.6;margin:12px 0}
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);background:#1e293b;border:1px solid var(--accent);color:var(--text);padding:10px 18px;border-radius:999px;font-size:14px;opacity:0;pointer-events:none;transition:all .25s ease;z-index:99;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 @media(max-width:360px){main{padding-left:12px;padding-right:12px}.panel{padding:14px}.bamboo-grid{gap:8px}}
-section.panel:has(#export){display:none!important}
 </style>
 </head>
 <body>
@@ -80,8 +69,8 @@ section.panel:has(#export){display:none!important}
 <section class="panel">
  <h2>新增记录</h2>
  <label for="date">日期</label><input id="date" type="date">
-<label for="amount">行囊内显示数量</label>
-<input id="amount" type="number" min="0" step="1" inputmode="numeric" placeholder="请输入行囊内显示数量">
+ <label for="amount">行囊内显示数量</label>
+ <input id="amount" type="number" min="0" step="1" inputmode="numeric" placeholder="请输入当前行囊内累计笋数">
  <button class="primary" id="add">＋ 保存记录</button>
 </section>
 
@@ -125,6 +114,7 @@ section.panel:has(#export){display:none!important}
 </section>
 <p class="foot">离线可用。首次安装需通过 HTTPS 网站打开，然后使用浏览器菜单中的“添加到主屏幕”。</p>
 </main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script>
 'use strict';
@@ -137,11 +127,18 @@ const PLACES=[
  {id:'longgong',name:'龙宫'},
  {id:'yuhang',name:'余杭县'}
 ];
-let db=null, bambooCounts=null;
+let db=null, bambooCounts=null, toastTimer=null;
 const $=id=>document.getElementById(id);
 const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
 $('date').value=today();
 
+function showToast(msg){
+ const el=$('toast');
+ el.textContent=msg;
+ el.classList.add('show');
+ clearTimeout(toastTimer);
+ toastTimer=setTimeout(()=>el.classList.remove('show'),2600);
+}
 function validCounts(obj){
  return !!obj && typeof obj==='object' && PLACES.every(p=>Number.isSafeInteger(obj[p.id])&&obj[p.id]>=0);
 }
@@ -166,10 +163,11 @@ function all(){
   req.onerror=()=>reject(req.error);
  });
 }
-function put(row){
+function putMany(rows){
  return new Promise((resolve,reject)=>{
   const tx=db.transaction(STORE,'readwrite');
-  tx.objectStore(STORE).put(row);
+  const store=tx.objectStore(STORE);
+  rows.forEach(r=>store.put(r));
   tx.oncomplete=()=>resolve();
   tx.onerror=()=>reject(tx.error);
   tx.onabort=()=>reject(tx.error||new Error('保存记录失败'));
@@ -206,6 +204,48 @@ function svgEl(tag,attrs={},text=''){
 }
 function formatRate(value){return Number.isFinite(value)?value.toFixed(2):'—'}
 
+// 统一计算合适且整齐的纵轴最大值（分为4段）
+function niceMax(maxVal, minVal=4){
+ const target=Math.max(maxVal,minVal);
+ const roughStep=target/4;
+ const mag=Math.pow(10,Math.floor(Math.log10(roughStep)));
+ const norm=roughStep/mag;
+ let niceNorm=1;
+ if(norm>1&&norm<=1.25)niceNorm=1.25;
+ else if(norm>1.25&&norm<=1.5)niceNorm=1.5;
+ else if(norm>1.5&&norm<=2)niceNorm=2;
+ else if(norm>2&&norm<=2.5)niceNorm=2.5;
+ else if(norm>2.5&&norm<=5)niceNorm=5;
+ else if(norm>5)niceNorm=10;
+ return niceNorm*mag*4;
+}
+
+// 按日期排序后重算整条时间线的差值与掉落率，避免补录或删除中间记录导致数据断层
+function recalculateTimeline(sortedRows){
+ let runningCumulative=0;
+ const updated=[];
+ for(const r of sortedRows){
+  const hasCum=Number.isSafeInteger(r.cumulative);
+  const cum=hasCum?r.cumulative:(runningCumulative+r.count);
+  const inc=cum-runningCumulative;
+  if(inc<0){
+   throw new Error(`${r.date} 的行囊数量 (${cum}) 小于前一日累计 (${runningCumulative})，请检查数据顺序`);
+  }
+  runningCumulative=cum;
+  const hasBamboo=validCounts(r.bambooCounts);
+  const bTotal=hasBamboo?countTotal(r.bambooCounts):(Number.isFinite(r.bambooTotal)?r.bambooTotal:null);
+  const rate=(Number.isFinite(bTotal)&&inc>0)?(bTotal/inc):null;
+  updated.push({
+   ...r,
+   count:inc,
+   cumulative:cum,
+   bambooTotal:bTotal,
+   dropRate:rate
+  });
+ }
+ return updated;
+}
+
 function updateBambooSummary(){
  if(!bambooCounts){
   $('bambooSummary').textContent='尚未设置';
@@ -234,8 +274,10 @@ function readBambooInputs(){
 
 async function render(){
  const rows=await all();
- const total=rows.reduce((sum,r)=>sum+r.count,0);
- $('total').innerHTML=`${total} <span class="unit">笋</span>`;
+ const latestCum=rows.length&&Number.isSafeInteger(rows[rows.length-1].cumulative)
+  ?rows[rows.length-1].cumulative
+  :rows.reduce((sum,r)=>sum+r.count,0);
+ $('total').innerHTML=`${latestCum} <span class="unit">笋</span>`;
  $('days').innerHTML=`${rows.length} <span class="unit">天</span>`;
  const hist=$('history');
  hist.innerHTML='';
@@ -243,26 +285,39 @@ async function render(){
  [...rows].reverse().forEach(r=>{
   const div=document.createElement('div');div.className='entry';
   const left=document.createElement('div');
+  const cumText=Number.isSafeInteger(r.cumulative)?`行囊累计 ${r.cumulative} · `:'';
   const detail=Number.isFinite(r.dropRate)&&Number.isFinite(r.bambooTotal)
-   ?`竹林总数 ${r.bambooTotal} 片 · 掉落率 ${formatRate(r.dropRate)}`
+   ?`竹林 ${r.bambooTotal} 片 · 掉落率 ${formatRate(r.dropRate)}`
    :'竹林片数未记录';
   const date=document.createElement('b');date.textContent=r.date;
-  const small=document.createElement('small');small.textContent=`今日新增 · ${detail}`;
+  const small=document.createElement('small');small.textContent=`${cumText}${detail}`;
   left.append(date,small);
   const right=document.createElement('div');right.style.display='flex';right.style.alignItems='center';
-  const val=document.createElement('strong');val.textContent=`${r.count} 笋`;
+  const val=document.createElement('strong');val.textContent=`+${r.count} 笋`;
   const button=document.createElement('button');button.className='danger';button.textContent='删除';
-  button.onclick=async()=>{if(confirm(`删除 ${r.date} 的记录？`)){await del(r.date);await render()}};
+  button.onclick=async()=>{
+   if(!confirm(`删除 ${r.date} 的记录？`))return;
+   await del(r.date);
+   const remaining=await all();
+   if(remaining.length){
+    const recalculated=recalculateTimeline(remaining);
+    await putMany(recalculated);
+   }
+   await render();
+   showToast(`已删除 ${r.date} 的记录`);
+  };
   right.append(val,button);div.append(left,right);hist.append(div);
  });
  draw(rows);
  drawRate(rows);
 }
+
 function draw(rows){
  const svg=$('chart');svg.innerHTML='';
  const W=560,H=220,L=48,R=16,T=14,B=38,pw=W-L-R,ph=H-T-B;
  if(!rows.length){svg.append(svgEl('text',{x:W/2,y:110,'text-anchor':'middle',fill:'#9aa7bd','font-size':14},'添加记录后显示趋势'));return}
- const max=Math.max(1,...rows.map(r=>r.count)),top=Math.ceil(max/5)*5||1;
+ const max=Math.max(1,...rows.map(r=>r.count));
+ const top=niceMax(max,4);
  for(let i=0;i<=4;i++){
   const y=T+ph*i/4,val=Math.round(top*(1-i/4));
   svg.append(svgEl('line',{x1:L,y1:y,x2:W-R,y2:y,stroke:'#29344b','stroke-width':1}));
@@ -270,17 +325,22 @@ function draw(rows){
  }
  const pts=rows.map((r,i)=>({x:rows.length===1?L+pw/2:L+pw*i/(rows.length-1),y:T+ph*(1-r.count/top),r}));
  if(pts.length>1)svg.append(svgEl('polyline',{points:pts.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'#a3e635','stroke-width':3,'stroke-linecap':'round','stroke-linejoin':'round'}));
- pts.forEach(p=>svg.append(svgEl('circle',{cx:p.x,cy:p.y,r:4.5,fill:'#a3e635',stroke:'#151d30','stroke-width':2})));
+ pts.forEach(p=>{
+  const c=svgEl('circle',{cx:p.x,cy:p.y,r:4.5,fill:'#a3e635',stroke:'#151d30','stroke-width':2});
+  c.append(svgEl('title',{},`${p.r.date}：新增 ${p.r.count} 笋`));
+  svg.append(c);
+ });
  const labels=rows.length<=7?rows:rows.filter((_,i)=>i===0||i===rows.length-1||i%Math.ceil(rows.length/5)===0);
  labels.forEach(r=>{const x=pts[rows.indexOf(r)].x;svg.append(svgEl('text',{x,y:H-12,'text-anchor':'middle',fill:'#9aa7bd','font-size':10},r.date.slice(5)))});
 }
+
 function drawRate(rows){
  const svg=$('rateChart');svg.innerHTML='';
  const W=560,H=220,L=58,R=16,T=14,B=38,pw=W-L-R,ph=H-T-B;
  const valid=rows.filter(r=>Number.isFinite(r.dropRate)&&r.dropRate>=0);
  if(!valid.length){svg.append(svgEl('text',{x:W/2,y:110,'text-anchor':'middle',fill:'#9aa7bd','font-size':14},'保存竹林片数后显示掉落率趋势'));return}
  const max=Math.max(0,...valid.map(r=>r.dropRate));
- const top=Math.max(0.04,Math.ceil(max*25)/25);
+ const top=niceMax(max,0.04);
  for(let i=0;i<=4;i++){
   const y=T+ph*i/4,val=top*(1-i/4);
   svg.append(svgEl('line',{x1:L,y1:y,x2:W-R,y2:y,stroke:'#29344b','stroke-width':1}));
@@ -288,7 +348,11 @@ function drawRate(rows){
  }
  const pts=valid.map((r,i)=>({x:valid.length===1?L+pw/2:L+pw*i/(valid.length-1),y:T+ph*(1-r.dropRate/top),r}));
  if(pts.length>1)svg.append(svgEl('polyline',{points:pts.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'#38bdf8','stroke-width':3,'stroke-linecap':'round','stroke-linejoin':'round'}));
- pts.forEach(p=>svg.append(svgEl('circle',{cx:p.x,cy:p.y,r:4.5,fill:'#38bdf8',stroke:'#151d30','stroke-width':2})));
+ pts.forEach(p=>{
+  const c=svgEl('circle',{cx:p.x,cy:p.y,r:4.5,fill:'#38bdf8',stroke:'#151d30','stroke-width':2});
+  c.append(svgEl('title',{},`${p.r.date}：掉落率 ${formatRate(p.r.dropRate)}`));
+  svg.append(c);
+ });
  const labels=valid.length<=7?valid:valid.filter((_,i)=>i===0||i===valid.length-1||i%Math.ceil(valid.length/5)===0);
  labels.forEach(r=>{const x=pts[valid.indexOf(r)].x;svg.append(svgEl('text',{x,y:H-12,'text-anchor':'middle',fill:'#9aa7bd','font-size':10},r.date.slice(5)))});
 }
@@ -300,10 +364,9 @@ $('saveBamboo').onclick=async()=>{
   bambooCounts=values;
   updateBambooSummary();
   $('bambooDetails').open=false;
-  alert('竹林片数保存成功！以后新增记录会自动使用这组数据。');
+  showToast('竹林片数已保存');
  }catch(e){alert(e.message)}
 };
-
 
 $('add').onclick=async()=>{
  try{
@@ -311,80 +374,41 @@ $('add').onclick=async()=>{
   const raw=$('amount').value.trim();
 
   if(!date||raw===''||!/^\d+$/.test(raw)){
-   alert('请输入有效日期和游戏当前显示的累计笋数');
+   alert('请输入有效日期和行囊内当前显示的累计笋数');
    return;
   }
 
   const cumulative=Number(raw);
-
   if(!Number.isSafeInteger(cumulative)){
    alert('累计笋数超出有效范围');
    return;
   }
 
   const rows=await all();
-
-  // 找到所选日期之前最近的一条记录
-  const previousRows=rows.filter(r=>r.date<date);
-  const previousRecord=previousRows.length
-   ?previousRows[previousRows.length-1]
-   :null;
-
-  // 优先读取上次保存的游戏累计数量。
-  // 旧版本没有该字段时，用历史每日新增数量计算。
-  const previousTotal=previousRecord
-   ?(
-      Number.isSafeInteger(previousRecord.cumulative)
-      ?previousRecord.cumulative
-      :previousRows.reduce((sum,r)=>sum+r.count,0)
-    )
-   :0;
-
-  // 自动计算今日实际新增数量
-  const todayIncrease=cumulative-previousTotal;
-
-  if(todayIncrease<0){
-   alert(
-    `当前累计数 ${cumulative} 小于上次累计数 ${previousTotal}。\n\n请检查游戏数量或日期，暂时没有保存记录。`
-   );
-   return;
-  }
-
-  // 保留当天原有的竹林片数设置
   const old=rows.find(r=>r.date===date);
   const snapshot=validCounts(old?.bambooCounts)
    ?old.bambooCounts
    :(old?null:bambooCounts);
 
-  const record={
+  const draftRecord={
    date,
-   count:todayIncrease,
-   cumulative:cumulative,
+   count:0,
+   cumulative,
    bambooCounts:snapshot?{...snapshot}:null,
    bambooTotal:null,
    dropRate:null
   };
 
-  if(snapshot){
-   const total=countTotal(snapshot);
-   record.bambooTotal=total;
-   record.dropRate=todayIncrease>0
-    ?total/todayIncrease
-    :null;
-  }
+  const merged=[...rows.filter(r=>r.date!==date),draftRecord].sort((a,b)=>a.date.localeCompare(b.date));
+  const recalculated=recalculateTimeline(merged);
+  const savedTarget=recalculated.find(r=>r.date===date);
 
-  // 同一天再次保存时，覆盖当天记录，不重复累加
-  await put(record);
-
-  // 保存成功后清空输入框
+  await putMany(recalculated);
   $('amount').value='';
-
   await render();
-
-  alert(`保存成功！\n今日实际新增 ${todayIncrease} 笋。`);
-
+  showToast(`已保存！${date} 新增 ${savedTarget.count} 笋`);
  }catch(e){
-  alert('保存失败：'+e.message);
+  alert(e.message);
  }
 };
 
@@ -394,6 +418,7 @@ $('export').onclick=async()=>{
  const url=URL.createObjectURL(blob),a=document.createElement('a');
  a.href=url;a.download=`笋计数备份-${today()}.json`;a.click();
  setTimeout(()=>URL.revokeObjectURL(url),1000);
+ showToast('备份文件已导出');
 };
 $('importBtn').onclick=()=>$('importFile').click();
 $('importFile').onchange=async e=>{
@@ -402,13 +427,19 @@ $('importFile').onchange=async e=>{
   const obj=JSON.parse(await file.text());
   if(!Array.isArray(obj.records)||!obj.records.every(r=>/^\d{4}-\d{2}-\d{2}$/.test(r.date)&&Number.isSafeInteger(r.count)&&r.count>=0))throw new Error('备份文件格式不正确');
   if(!confirm('导入将合并备份记录；相同日期以备份中的记录覆盖。继续？'))return;
-  for(const r of obj.records)await put(r);
+  const existing=await all();
+  const map=new Map(existing.map(r=>[r.date,r]));
+  for(const r of obj.records)map.set(r.date,r);
+  const merged=[...map.values()].sort((a,b)=>a.date.localeCompare(b.date));
+  const recalculated=recalculateTimeline(merged);
+  await putMany(recalculated);
   if(validCounts(obj.settings?.bambooCounts)){
    await saveSettings(obj.settings.bambooCounts);
    bambooCounts=obj.settings.bambooCounts;
    fillBambooInputs();
   }
-  await render();alert('导入完成');
+  await render();
+  showToast('备份导入完成');
  }catch(err){alert(err.message||'备份文件格式不正确')}
  finally{e.target.value=''}
 };
@@ -425,3 +456,4 @@ $('importFile').onchange=async e=>{
 </script>
 </body>
 </html>
+
