@@ -23,14 +23,12 @@ h1{font-size:27px;margin:5px 0}
 h2{font-size:16px;margin:0 0 15px}
 label{display:block;color:var(--muted);font-size:13px;margin:12px 0 7px}
 input{width:100%;min-width:0;background:#0d1424;border:1px solid #35415a;border-radius:11px;padding:13px;color:white;font-size:16px}
-button{border:0;border-radius:12px;padding:13px 15px;font-size:15px;font-weight:650;cursor:pointer;transition:opacity .15s}
+button{border:0;border-radius:12px;padding:13px 15px;font-size:15px;font-weight:650;cursor:pointer;touch-action:manipulation}
 button:active{opacity:.8}
 .primary{background:var(--accent);color:#17210b;width:100%;margin-top:14px}
 .secondary{background:#26334a;color:#e9eff8}
 .ghost{background:transparent;color:#9cc5ff;padding:8px;font-size:13px;font-weight:600}
 .danger{background:transparent;color:#ff9b9b;padding:8px;font-size:13px;font-weight:600}
-.toolbar{display:flex;gap:8px;flex-wrap:wrap}
-.toolbar button{font-size:13px;padding:10px 12px}
 #chart,#rateChart{width:100%;height:220px;display:block;overflow:visible}
 .chart-note{font-size:12px;color:var(--muted);margin-top:4px}
 .chart-title{font-size:13px;color:var(--muted);margin:14px 0 4px}
@@ -53,8 +51,21 @@ details[open] summary:after{content:"－"}
 .bamboo-field input{padding:11px}
 .bamboo-total{display:flex;justify-content:space-between;align-items:center;margin-top:17px;padding-top:14px;border-top:1px solid var(--line)}
 .bamboo-help{font-size:12px;color:var(--muted);line-height:1.6;margin:12px 0}
-.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);background:#1e293b;border:1px solid var(--accent);color:var(--text);padding:10px 18px;border-radius:999px;font-size:14px;opacity:0;pointer-events:none;transition:all .25s ease;z-index:99;box-shadow:0 8px 24px rgba(0,0,0,.4)}
-.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+/* 图一风格自定义弹窗（无浏览器原生对话框、无“禁止显示对话框”） */
+.modal-backdrop{position:fixed;inset:0;background:rgba(4,7,15,.55);display:none;align-items:center;justify-content:center;padding:20px;z-index:120}
+.modal-backdrop.open{display:flex}
+.modal-card{width:100%;max-width:440px;background:rgba(36,41,54,.96);border:1px solid rgba(255,255,255,.12);border-radius:20px;padding:20px 22px 16px;box-shadow:0 18px 42px rgba(0,0,0,.55)}
+.modal-title{font-size:16px;font-weight:700;color:var(--text);margin:0 0 6px}
+.modal-body{font-size:15px;color:#e2e8f0;line-height:1.55;margin:0;word-break:break-word}
+.modal-input{margin-top:14px;background:#111624;border:1px solid #3c4863;border-radius:11px;padding:11px 13px;font-size:15px;color:#fff}
+.modal-actions{display:flex;justify-content:flex-end;gap:14px;margin-top:18px}
+.modal-btn{background:transparent;padding:6px 10px;font-size:15px;font-weight:600;border-radius:8px}
+.modal-btn.close{color:#60a5fa}
+.modal-btn.cancel{color:#9aa7bd}
+.modal-btn.ok{color:var(--accent)}
+.modal-btn.danger-ok{color:#ff9b9b}
+
 @media(max-width:360px){main{padding-left:12px;padding-right:12px}.panel{padding:14px}.bamboo-grid{gap:8px}}
 </style>
 </head>
@@ -107,18 +118,18 @@ details[open] summary:after{content:"－"}
 
 <section class="panel"><h2>历史记录</h2><div id="history"></div></section>
 
-<section class="panel">
- <h2>数据备份</h2>
- <div class="toolbar">
-  <button class="secondary" id="export">导出备份 JSON</button>
-  <button class="secondary" id="importBtn">导入备份</button>
-  <input id="importFile" type="file" accept="application/json,.json" hidden>
- </div>
- <p class="foot">记录保存在当前浏览器的本机数据库中。请定期导出备份；更换设备或浏览器前，请先导出备份。</p>
-</section>
 <p class="foot">离线可用。首次安装需通过 HTTPS 网站打开，然后使用浏览器菜单中的“添加到主屏幕”。</p>
 </main>
-<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<!-- 图一风格弹窗 -->
+<div id="modalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+ <div class="modal-card">
+  <h3 id="modalTitle" class="modal-title"></h3>
+  <p id="modalBody" class="modal-body"></p>
+  <input id="modalInput" class="modal-input" type="text" maxlength="120" hidden>
+  <div id="modalActions" class="modal-actions"></div>
+ </div>
+</div>
 
 <script>
 'use strict';
@@ -131,25 +142,75 @@ const PLACES=[
  {id:'longgong',name:'龙宫'},
  {id:'yuhang',name:'余杭县'}
 ];
-let db=null, bambooCounts=null, toastTimer=null;
+let db=null, bambooCounts=null, cachedRows=[];
 const $=id=>document.getElementById(id);
 const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
 $('date').value=today();
 
-function showToast(msg){
- const el=$('toast');
- el.textContent=msg;
- el.classList.add('show');
- clearTimeout(toastTimer);
- toastTimer=setTimeout(()=>el.classList.remove('show'),2600);
+/* 图一风格弹窗方法（替代原生 alert / confirm / prompt） */
+function openModal({title='',message='',mode='alert',defaultValue='',confirmText='确定',danger=false}){
+ return new Promise(resolve=>{
+  const backdrop=$('modalBackdrop');
+  const titleEl=$('modalTitle');
+  const bodyEl=$('modalBody');
+  const inputEl=$('modalInput');
+  const actionsEl=$('modalActions');
+
+  titleEl.textContent=title;
+  titleEl.style.display=title?'block':'none';
+  bodyEl.textContent=message;
+  bodyEl.style.display=message?'block':'none';
+
+  inputEl.hidden=(mode!=='prompt');
+  if(mode==='prompt'){
+   inputEl.value=defaultValue;
+  }
+
+  actionsEl.innerHTML='';
+  const finish=val=>{
+   backdrop.classList.remove('open');
+   inputEl.onkeydown=null;
+   resolve(val);
+  };
+
+  if(mode==='alert'){
+   const closeBtn=document.createElement('button');
+   closeBtn.className='modal-btn close';
+   closeBtn.textContent='关闭';
+   closeBtn.onclick=()=>finish(true);
+   actionsEl.append(closeBtn);
+  }else{
+   const cancelBtn=document.createElement('button');
+   cancelBtn.className='modal-btn cancel';
+   cancelBtn.textContent='取消';
+   cancelBtn.onclick=()=>finish(mode==='prompt'?null:false);
+
+   const okBtn=document.createElement('button');
+   okBtn.className=`modal-btn ${danger?'danger-ok':'ok'}`;
+   okBtn.textContent=confirmText;
+   okBtn.onclick=()=>finish(mode==='prompt'?inputEl.value:true);
+
+   actionsEl.append(cancelBtn,okBtn);
+  }
+
+  backdrop.classList.add('open');
+  if(mode==='prompt'){
+   setTimeout(()=>{inputEl.focus();inputEl.select()},10);
+   inputEl.onkeydown=e=>{
+    if(e.key==='Enter'){e.preventDefault();finish(inputEl.value)}
+    else if(e.key==='Escape'){e.preventDefault();finish(null)}
+   };
+  }
+ });
 }
-function normalizeNote(val){
- return typeof val==='string'?val.trim().slice(0,120):'';
-}
-function validCounts(obj){
- return !!obj && typeof obj==='object' && PLACES.every(p=>Number.isSafeInteger(obj[p.id])&&obj[p.id]>=0);
-}
+const showNotice=(title,message)=>openModal({title,message,mode:'alert'});
+const showConfirm=(title,message,danger=false)=>openModal({title,message,mode:'confirm',confirmText:'确定',danger});
+const showPrompt=(title,message,defaultValue='')=>openModal({title,message,mode:'prompt',defaultValue,confirmText:'保存'});
+
+function normalizeNote(val){return typeof val==='string'?val.trim().slice(0,120):''}
+function validCounts(obj){return !!obj&&typeof obj==='object'&&PLACES.every(p=>Number.isSafeInteger(obj[p.id])&&obj[p.id]>=0)}
 function countTotal(obj){return PLACES.reduce((sum,p)=>sum+obj[p.id],0)}
+
 function openDB(){
  return new Promise((resolve,reject)=>{
   const req=indexedDB.open(DB_NAME,2);
@@ -160,10 +221,9 @@ function openDB(){
   };
   req.onsuccess=()=>{db=req.result;db.onversionchange=()=>db.close();resolve(db)};
   req.onerror=()=>reject(req.error);
-  req.onblocked=()=>console.warn('数据库升级被阻塞：请关闭其他打开的笋计数器页面后重试');
  });
 }
-function all(){
+function loadAllFromDB(){
  return new Promise((resolve,reject)=>{
   const req=db.transaction(STORE,'readonly').objectStore(STORE).getAll();
   req.onsuccess=()=>resolve(req.result.sort((a,b)=>a.date.localeCompare(b.date)));
@@ -171,10 +231,11 @@ function all(){
  });
 }
 function putMany(rows){
+ if(!rows.length)return Promise.resolve();
  return new Promise((resolve,reject)=>{
   const tx=db.transaction(STORE,'readwrite');
   const store=tx.objectStore(STORE);
-  rows.forEach(r=>store.put(r));
+  for(const r of rows)store.put(r);
   tx.oncomplete=()=>resolve();
   tx.onerror=()=>reject(tx.error);
   tx.onabort=()=>reject(tx.error||new Error('保存记录失败'));
@@ -205,13 +266,13 @@ function saveSettings(values){
 }
 function svgEl(tag,attrs={},text=''){
  const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
- Object.entries(attrs).forEach(([k,v])=>el.setAttribute(k,v));
+ for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);
  if(text)el.textContent=text;
  return el;
 }
 function formatRate(value){return Number.isFinite(value)?value.toFixed(2):'—'}
 
-function niceMax(maxVal, minVal=4){
+function niceMax(maxVal,minVal=4){
  const target=Math.max(maxVal,minVal);
  const roughStep=target/4;
  const mag=Math.pow(10,Math.floor(Math.log10(roughStep)));
@@ -226,9 +287,11 @@ function niceMax(maxVal, minVal=4){
  return niceNorm*mag*4;
 }
 
-function recalculateTimeline(sortedRows){
+/* 只返回真正发生变化的记录，减少不必要的 IndexedDB 写入卡顿 */
+function computeTimelineDiff(sortedRows){
  let runningCumulative=0;
- const updated=[];
+ const nextRows=[];
+ const dirtyRows=[];
  for(const r of sortedRows){
   const hasCum=Number.isSafeInteger(r.cumulative);
   const cum=hasCum?r.cumulative:(runningCumulative+r.count);
@@ -240,16 +303,21 @@ function recalculateTimeline(sortedRows){
   const hasBamboo=validCounts(r.bambooCounts);
   const bTotal=hasBamboo?countTotal(r.bambooCounts):(Number.isFinite(r.bambooTotal)?r.bambooTotal:null);
   const rate=(Number.isFinite(bTotal)&&inc>0)?(bTotal/inc):null;
-  updated.push({
-   ...r,
-   note:normalizeNote(r.note),
-   count:inc,
-   cumulative:cum,
-   bambooTotal:bTotal,
-   dropRate:rate
-  });
+  const note=normalizeNote(r.note);
+  const updated={...r,note,count:inc,cumulative:cum,bambooTotal:bTotal,dropRate:rate};
+  nextRows.push(updated);
+
+  if(
+   r.note!==note||
+   r.count!==inc||
+   r.cumulative!==cum||
+   r.bambooTotal!==bTotal||
+   r.dropRate!==rate
+  ){
+   dirtyRows.push(updated);
+  }
  }
- return updated;
+ return {nextRows,dirtyRows};
 }
 
 function updateBambooSummary(){
@@ -263,7 +331,7 @@ function updateBambooSummary(){
  $('bambooTotal').textContent=`${total} 片`;
 }
 function fillBambooInputs(){
- PLACES.forEach(p=>{$('bamboo-'+p.id).value=bambooCounts?bambooCounts[p.id]:''});
+ for(const p of PLACES){$('bamboo-'+p.id).value=bambooCounts?bambooCounts[p.id]:''}
  updateBambooSummary();
 }
 function readBambooInputs(){
@@ -278,125 +346,161 @@ function readBambooInputs(){
  return values;
 }
 
-async function render(){
- const rows=await all();
+function renderFromRows(rows){
+ cachedRows=rows;
  const latestCum=rows.length&&Number.isSafeInteger(rows[rows.length-1].cumulative)
   ?rows[rows.length-1].cumulative
   :rows.reduce((sum,r)=>sum+r.count,0);
  $('total').innerHTML=`${latestCum} <span class="unit">笋</span>`;
  $('days').innerHTML=`${rows.length} <span class="unit">天</span>`;
+
  const hist=$('history');
- hist.innerHTML='';
- if(!rows.length)hist.innerHTML='<div class="empty">还没有记录，添加第一条吧</div>';
- [...rows].reverse().forEach(r=>{
-  const div=document.createElement('div');div.className='entry';
-  const left=document.createElement('div');left.className='entry-main';
-  const cumText=Number.isSafeInteger(r.cumulative)?`行囊累计 ${r.cumulative} · `:'';
-  const detail=Number.isFinite(r.dropRate)&&Number.isFinite(r.bambooTotal)
-   ?`竹林 ${r.bambooTotal} 片 · 掉落率 ${formatRate(r.dropRate)}`
-   :'竹林片数未记录';
-  const date=document.createElement('b');date.textContent=r.date;
-  const small=document.createElement('small');small.textContent=`${cumText}${detail}`;
-  left.append(date,small);
+ if(!rows.length){
+  hist.innerHTML='<div class="empty">还没有记录，添加第一条吧</div>';
+ }else{
+  const frag=document.createDocumentFragment();
+  for(let i=rows.length-1;i>=0;i--){
+   const r=rows[i];
+   const div=document.createElement('div');div.className='entry';
+   const left=document.createElement('div');left.className='entry-main';
+   const cumText=Number.isSafeInteger(r.cumulative)?`行囊累计 ${r.cumulative} · `:'';
+   const detail=Number.isFinite(r.dropRate)&&Number.isFinite(r.bambooTotal)
+    ?`竹林 ${r.bambooTotal} 片 · 掉落率 ${formatRate(r.dropRate)}`
+    :'竹林片数未记录';
+   const date=document.createElement('b');date.textContent=r.date;
+   const small=document.createElement('small');small.textContent=`${cumText}${detail}`;
+   left.append(date,small);
 
-  const noteText=normalizeNote(r.note);
-  if(noteText){
-   const noteEl=document.createElement('span');
-   noteEl.className='entry-note';
-   noteEl.textContent=noteText;
-   left.append(noteEl);
-  }
-
-  const right=document.createElement('div');right.className='entry-actions';
-  const val=document.createElement('strong');val.textContent=`+${r.count} 笋`;
-
-  const noteBtn=document.createElement('button');
-  noteBtn.className='ghost';
-  noteBtn.textContent=noteText?'改备注':'备注';
-  noteBtn.onclick=async()=>{
-   const next=prompt(`修改 ${r.date} 的备注（留空可清除）：`,noteText);
-   if(next===null)return;
-   const cleaned=normalizeNote(next);
-   await putMany([{...r,note:cleaned}]);
-   await render();
-   showToast(cleaned?`已更新 ${r.date} 的备注`:`已清除 ${r.date} 的备注`);
-  };
-
-  const button=document.createElement('button');
-  button.className='danger';
-  button.textContent='删除';
-  button.onclick=async()=>{
-   if(!confirm(`删除 ${r.date} 的记录？`))return;
-   await del(r.date);
-   const remaining=await all();
-   if(remaining.length){
-    const recalculated=recalculateTimeline(remaining);
-    await putMany(recalculated);
+   const noteText=normalizeNote(r.note);
+   if(noteText){
+    const noteEl=document.createElement('span');
+    noteEl.className='entry-note';
+    noteEl.textContent=noteText;
+    left.append(noteEl);
    }
-   await render();
-   showToast(`已删除 ${r.date} 的记录`);
-  };
-  right.append(val,noteBtn,button);div.append(left,right);hist.append(div);
- });
+
+   const right=document.createElement('div');right.className='entry-actions';
+   const val=document.createElement('strong');val.textContent=`+${r.count} 笋`;
+
+   const noteBtn=document.createElement('button');
+   noteBtn.className='ghost';
+   noteBtn.textContent=noteText?'改备注':'备注';
+   noteBtn.onclick=async()=>{
+    const next=await showPrompt(`修改 ${r.date} 的备注`,'留空保存可清除备注：',noteText);
+    if(next===null)return;
+    const cleaned=normalizeNote(next);
+    const updatedRow={...r,note:cleaned};
+    const nextRows=cachedRows.map(item=>item.date===r.date?updatedRow:item);
+    renderFromRows(nextRows);
+    await putMany([updatedRow]);
+    await showNotice(cleaned?'已更新备注':'已清除备注',`${r.date} 的备注已保存。`);
+   };
+
+   const button=document.createElement('button');
+   button.className='danger';
+   button.textContent='删除';
+   button.onclick=async()=>{
+    const ok=await showConfirm('确认删除',`删除 ${r.date} 的记录？`,true);
+    if(!ok)return;
+    await del(r.date);
+    const remaining=cachedRows.filter(item=>item.date!==r.date);
+    if(remaining.length){
+     const {nextRows,dirtyRows}=computeTimelineDiff(remaining);
+     renderFromRows(nextRows);
+     await putMany(dirtyRows);
+    }else{
+     renderFromRows([]);
+    }
+    await showNotice('已删除',`${r.date} 的记录已删除。`);
+   };
+
+   right.append(val,noteBtn,button);
+   div.append(left,right);
+   frag.append(div);
+  }
+  hist.replaceChildren(frag);
+ }
  draw(rows);
  drawRate(rows);
 }
 
 function draw(rows){
- const svg=$('chart');svg.innerHTML='';
+ const svg=$('chart');
  const W=560,H=220,L=48,R=16,T=14,B=38,pw=W-L-R,ph=H-T-B;
- if(!rows.length){svg.append(svgEl('text',{x:W/2,y:110,'text-anchor':'middle',fill:'#9aa7bd','font-size':14},'添加记录后显示趋势'));return}
+ const frag=document.createDocumentFragment();
+ if(!rows.length){
+  frag.append(svgEl('text',{x:W/2,y:110,'text-anchor':'middle',fill:'#9aa7bd','font-size':14},'添加记录后显示趋势'));
+  svg.replaceChildren(frag);
+  return;
+ }
  const max=Math.max(1,...rows.map(r=>r.count));
  const top=niceMax(max,4);
  for(let i=0;i<=4;i++){
   const y=T+ph*i/4,val=Math.round(top*(1-i/4));
-  svg.append(svgEl('line',{x1:L,y1:y,x2:W-R,y2:y,stroke:'#29344b','stroke-width':1}));
-  svg.append(svgEl('text',{x:L-9,y:y+4,'text-anchor':'end',fill:'#9aa7bd','font-size':11},String(val)));
+  frag.append(svgEl('line',{x1:L,y1:y,x2:W-R,y2:y,stroke:'#29344b','stroke-width':1}));
+  frag.append(svgEl('text',{x:L-9,y:y+4,'text-anchor':'end',fill:'#9aa7bd','font-size':11},String(val)));
  }
  const pts=rows.map((r,i)=>({x:rows.length===1?L+pw/2:L+pw*i/(rows.length-1),y:T+ph*(1-r.count/top),r}));
- if(pts.length>1)svg.append(svgEl('polyline',{points:pts.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'#a3e635','stroke-width':3,'stroke-linecap':'round','stroke-linejoin':'round'}));
- pts.forEach(p=>{
-  const noteSuffix=normalizeNote(p.r.note)?`（${normalizeNote(p.r.note)}）`:'';
+ if(pts.length>1)frag.append(svgEl('polyline',{points:pts.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'#a3e635','stroke-width':3,'stroke-linecap':'round','stroke-linejoin':'round'}));
+ for(const p of pts){
+  const noteSuffix=normalizeNote(p.r.note)?`\n备注：${normalizeNote(p.r.note)}`:'';
   const c=svgEl('circle',{cx:p.x,cy:p.y,r:4.5,fill:'#a3e635',stroke:'#151d30','stroke-width':2});
-  c.append(svgEl('title',{},`${p.r.date}：新增 ${p.r.count} 笋${noteSuffix}`));
-  svg.append(c);
- });
+  c.style.cursor='pointer';
+  c.onclick=()=>showNotice(`${p.r.date} 笋数量`,`当日新增 ${p.r.count} 笋（行囊累计 ${p.r.cumulative}）${noteSuffix}`);
+  frag.append(c);
+ }
  const labels=rows.length<=7?rows:rows.filter((_,i)=>i===0||i===rows.length-1||i%Math.ceil(rows.length/5)===0);
- labels.forEach(r=>{const x=pts[rows.indexOf(r)].x;svg.append(svgEl('text',{x,y:H-12,'text-anchor':'middle',fill:'#9aa7bd','font-size':10},r.date.slice(5)))});
+ for(const r of labels){
+  const x=pts[rows.indexOf(r)].x;
+  frag.append(svgEl('text',{x,y:H-12,'text-anchor':'middle',fill:'#9aa7bd','font-size':10},r.date.slice(5)));
+ }
+ svg.replaceChildren(frag);
 }
 
 function drawRate(rows){
- const svg=$('rateChart');svg.innerHTML='';
+ const svg=$('rateChart');
  const W=560,H=220,L=58,R=16,T=14,B=38,pw=W-L-R,ph=H-T-B;
+ const frag=document.createDocumentFragment();
  const valid=rows.filter(r=>Number.isFinite(r.dropRate)&&r.dropRate>=0);
- if(!valid.length){svg.append(svgEl('text',{x:W/2,y:110,'text-anchor':'middle',fill:'#9aa7bd','font-size':14},'保存竹林片数后显示掉落率趋势'));return}
+ if(!valid.length){
+  frag.append(svgEl('text',{x:W/2,y:110,'text-anchor':'middle',fill:'#9aa7bd','font-size':14},'保存竹林片数后显示掉落率趋势'));
+  svg.replaceChildren(frag);
+  return;
+ }
  const max=Math.max(0,...valid.map(r=>r.dropRate));
  const top=niceMax(max,0.04);
  for(let i=0;i<=4;i++){
   const y=T+ph*i/4,val=top*(1-i/4);
-  svg.append(svgEl('line',{x1:L,y1:y,x2:W-R,y2:y,stroke:'#29344b','stroke-width':1}));
-  svg.append(svgEl('text',{x:L-8,y:y+4,'text-anchor':'end',fill:'#9aa7bd','font-size':10},val.toFixed(2)));
+  frag.append(svgEl('line',{x1:L,y1:y,x2:W-R,y2:y,stroke:'#29344b','stroke-width':1}));
+  frag.append(svgEl('text',{x:L-8,y:y+4,'text-anchor':'end',fill:'#9aa7bd','font-size':10},val.toFixed(2)));
  }
  const pts=valid.map((r,i)=>({x:valid.length===1?L+pw/2:L+pw*i/(valid.length-1),y:T+ph*(1-r.dropRate/top),r}));
- if(pts.length>1)svg.append(svgEl('polyline',{points:pts.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'#38bdf8','stroke-width':3,'stroke-linecap':'round','stroke-linejoin':'round'}));
- pts.forEach(p=>{
+ if(pts.length>1)frag.append(svgEl('polyline',{points:pts.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'#38bdf8','stroke-width':3,'stroke-linecap':'round','stroke-linejoin':'round'}));
+ for(const p of pts){
   const c=svgEl('circle',{cx:p.x,cy:p.y,r:4.5,fill:'#38bdf8',stroke:'#151d30','stroke-width':2});
-  c.append(svgEl('title',{},`${p.r.date}：掉落率 ${formatRate(p.r.dropRate)}`));
-  svg.append(c);
- });
+  c.style.cursor='pointer';
+  c.onclick=()=>showNotice(`${p.r.date} 掉落率`,`竹林 ${p.r.bambooTotal} 片 · 当日新增 ${p.r.count} 笋\n掉落率：${formatRate(p.r.dropRate)}`);
+  frag.append(c);
+ }
  const labels=valid.length<=7?valid:valid.filter((_,i)=>i===0||i===valid.length-1||i%Math.ceil(valid.length/5)===0);
- labels.forEach(r=>{const x=pts[valid.indexOf(r)].x;svg.append(svgEl('text',{x,y:H-12,'text-anchor':'middle',fill:'#9aa7bd','font-size':10},r.date.slice(5)))});
+ for(const r of labels){
+  const x=pts[valid.indexOf(r)].x;
+  frag.append(svgEl('text',{x,y:H-12,'text-anchor':'middle',fill:'#9aa7bd','font-size':10},r.date.slice(5)));
+ }
+ svg.replaceChildren(frag);
 }
 
 $('saveBamboo').onclick=async()=>{
  try{
   const values=readBambooInputs();
-  await saveSettings(values);
   bambooCounts=values;
   updateBambooSummary();
   $('bambooDetails').open=false;
-  showToast('竹林片数已保存');
- }catch(e){alert(e.message)}
+  await saveSettings(values);
+  await showNotice('竹林片数已保存',`当前共 ${countTotal(values)} 片，之后新增记录会自动计算掉落率。`);
+ }catch(e){
+  await showNotice('提示',e.message);
+ }
 };
 
 $('add').onclick=async()=>{
@@ -405,18 +509,17 @@ $('add').onclick=async()=>{
   const raw=$('amount').value.trim();
 
   if(!date||raw===''||!/^\d+$/.test(raw)){
-   alert('请输入有效日期和行囊内当前显示的累计笋数');
+   await showNotice('提示','请输入有效日期和行囊内当前显示的累计笋数。');
    return;
   }
 
   const cumulative=Number(raw);
   if(!Number.isSafeInteger(cumulative)){
-   alert('累计笋数超出有效范围');
+   await showNotice('提示','累计笋数超出有效范围。');
    return;
   }
 
-  const rows=await all();
-  const old=rows.find(r=>r.date===date);
+  const old=cachedRows.find(r=>r.date===date);
   const snapshot=validCounts(old?.bambooCounts)
    ?old.bambooCounts
    :(old?null:bambooCounts);
@@ -432,61 +535,29 @@ $('add').onclick=async()=>{
    dropRate:null
   };
 
-  const merged=[...rows.filter(r=>r.date!==date),draftRecord].sort((a,b)=>a.date.localeCompare(b.date));
-  const recalculated=recalculateTimeline(merged);
-  const savedTarget=recalculated.find(r=>r.date===date);
+  const merged=[...cachedRows.filter(r=>r.date!==date),draftRecord].sort((a,b)=>a.date.localeCompare(b.date));
+  const {nextRows,dirtyRows}=computeTimelineDiff(merged);
+  const savedTarget=nextRows.find(r=>r.date===date);
 
-  await putMany(recalculated);
   $('amount').value='';
-  await render();
-  showToast(`已保存！${date} 新增 ${savedTarget.count} 笋`);
+  renderFromRows(nextRows);
+  await putMany(dirtyRows);
+  await showNotice('保存成功！',`今日实际新增 ${savedTarget.count} 笋。`);
  }catch(e){
-  alert(e.message);
+  await showNotice('保存失败',e.message);
  }
-};
-
-$('export').onclick=async()=>{
- const data={app:'shun-counter',version:2,exportedAt:new Date().toISOString(),records:await all(),settings:{bambooCounts}};
- const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
- const url=URL.createObjectURL(blob),a=document.createElement('a');
- a.href=url;a.download=`笋计数备份-${today()}.json`;a.click();
- setTimeout(()=>URL.revokeObjectURL(url),1000);
- showToast('备份文件已导出');
-};
-$('importBtn').onclick=()=>$('importFile').click();
-$('importFile').onchange=async e=>{
- const file=e.target.files[0];if(!file)return;
- try{
-  const obj=JSON.parse(await file.text());
-  if(!Array.isArray(obj.records)||!obj.records.every(r=>/^\d{4}-\d{2}-\d{2}$/.test(r.date)&&Number.isSafeInteger(r.count)&&r.count>=0))throw new Error('备份文件格式不正确');
-  if(!confirm('导入将合并备份记录；相同日期以备份中的记录覆盖。继续？'))return;
-  const existing=await all();
-  const map=new Map(existing.map(r=>[r.date,r]));
-  for(const r of obj.records)map.set(r.date,{...r,note:normalizeNote(r.note)});
-  const merged=[...map.values()].sort((a,b)=>a.date.localeCompare(b.date));
-  const recalculated=recalculateTimeline(merged);
-  await putMany(recalculated);
-  if(validCounts(obj.settings?.bambooCounts)){
-   await saveSettings(obj.settings.bambooCounts);
-   bambooCounts=obj.settings.bambooCounts;
-   fillBambooInputs();
-  }
-  await render();
-  showToast('备份导入完成');
- }catch(err){alert(err.message||'备份文件格式不正确')}
- finally{e.target.value=''}
 };
 
 (async()=>{
  db=await openDB();
- bambooCounts=await getSettings();
+ const [settings,rows]=await Promise.all([getSettings(),loadAllFromDB()]);
+ bambooCounts=settings;
  fillBambooInputs();
- await render();
+ renderFromRows(rows);
  if('serviceWorker'in navigator&&location.protocol.startsWith('http')){
   navigator.serviceWorker.register('./sw.js').catch(()=>{});
  }
-})().catch(e=>{console.error(e);alert('数据库无法启动：'+e.message)});
+})().catch(e=>{console.error(e);showNotice('数据库无法启动',e.message)});
 </script>
 </body>
 </html>
-
