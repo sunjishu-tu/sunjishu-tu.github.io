@@ -27,15 +27,19 @@ button{border:0;border-radius:12px;padding:13px 15px;font-size:15px;font-weight:
 button:active{opacity:.8}
 .primary{background:var(--accent);color:#17210b;width:100%;margin-top:14px}
 .secondary{background:#26334a;color:#e9eff8}
-.danger{background:transparent;color:#ff9b9b;padding:8px}
+.ghost{background:transparent;color:#9cc5ff;padding:8px;font-size:13px;font-weight:600}
+.danger{background:transparent;color:#ff9b9b;padding:8px;font-size:13px;font-weight:600}
 .toolbar{display:flex;gap:8px;flex-wrap:wrap}
 .toolbar button{font-size:13px;padding:10px 12px}
 #chart,#rateChart{width:100%;height:220px;display:block;overflow:visible}
 .chart-note{font-size:12px;color:var(--muted);margin-top:4px}
 .chart-title{font-size:13px;color:var(--muted);margin:14px 0 4px}
-.entry{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:13px 0;gap:8px}
+.entry{display:flex;align-items:flex-start;justify-content:space-between;border-top:1px solid var(--line);padding:13px 0;gap:10px}
+.entry-main{min-width:0;flex:1}
 .entry strong{font-size:19px;white-space:nowrap}
 .entry small{display:block;color:var(--muted);margin-top:4px;line-height:1.5}
+.entry-note{display:block;color:#d6e2f5;font-size:13px;margin-top:6px;line-height:1.5;word-break:break-word;background:rgba(13,20,36,.72);border-left:2px solid var(--accent);padding:5px 9px;border-radius:0 8px 8px 0}
+.entry-actions{display:flex;align-items:center;gap:2px;flex-shrink:0}
 .empty{color:var(--muted);text-align:center;padding:24px 0;font-size:14px}
 .foot{font-size:11px;color:#8491a8;line-height:1.6;margin:16px 2px}
 #date{display:block;width:100%!important;max-width:100%;min-width:0;-webkit-appearance:none;appearance:none}
@@ -71,6 +75,8 @@ details[open] summary:after{content:"－"}
  <label for="date">日期</label><input id="date" type="date">
  <label for="amount">行囊内显示数量</label>
  <input id="amount" type="number" min="0" step="1" inputmode="numeric" placeholder="请输入当前行囊内累计笋数">
+ <label for="note">备注（选填）</label>
+ <input id="note" type="text" maxlength="120" placeholder="例如：今天掉落偏少、补录昨日数据">
  <button class="primary" id="add">＋ 保存记录</button>
 </section>
 
@@ -139,6 +145,9 @@ function showToast(msg){
  clearTimeout(toastTimer);
  toastTimer=setTimeout(()=>el.classList.remove('show'),2600);
 }
+function normalizeNote(val){
+ return typeof val==='string'?val.trim().slice(0,120):'';
+}
 function validCounts(obj){
  return !!obj && typeof obj==='object' && PLACES.every(p=>Number.isSafeInteger(obj[p.id])&&obj[p.id]>=0);
 }
@@ -204,7 +213,6 @@ function svgEl(tag,attrs={},text=''){
 }
 function formatRate(value){return Number.isFinite(value)?value.toFixed(2):'—'}
 
-// 统一计算合适且整齐的纵轴最大值（分为4段）
 function niceMax(maxVal, minVal=4){
  const target=Math.max(maxVal,minVal);
  const roughStep=target/4;
@@ -220,7 +228,6 @@ function niceMax(maxVal, minVal=4){
  return niceNorm*mag*4;
 }
 
-// 按日期排序后重算整条时间线的差值与掉落率，避免补录或删除中间记录导致数据断层
 function recalculateTimeline(sortedRows){
  let runningCumulative=0;
  const updated=[];
@@ -237,6 +244,7 @@ function recalculateTimeline(sortedRows){
   const rate=(Number.isFinite(bTotal)&&inc>0)?(bTotal/inc):null;
   updated.push({
    ...r,
+   note:normalizeNote(r.note),
    count:inc,
    cumulative:cum,
    bambooTotal:bTotal,
@@ -284,7 +292,7 @@ async function render(){
  if(!rows.length)hist.innerHTML='<div class="empty">还没有记录，添加第一条吧</div>';
  [...rows].reverse().forEach(r=>{
   const div=document.createElement('div');div.className='entry';
-  const left=document.createElement('div');
+  const left=document.createElement('div');left.className='entry-main';
   const cumText=Number.isSafeInteger(r.cumulative)?`行囊累计 ${r.cumulative} · `:'';
   const detail=Number.isFinite(r.dropRate)&&Number.isFinite(r.bambooTotal)
    ?`竹林 ${r.bambooTotal} 片 · 掉落率 ${formatRate(r.dropRate)}`
@@ -292,9 +300,33 @@ async function render(){
   const date=document.createElement('b');date.textContent=r.date;
   const small=document.createElement('small');small.textContent=`${cumText}${detail}`;
   left.append(date,small);
-  const right=document.createElement('div');right.style.display='flex';right.style.alignItems='center';
+
+  const noteText=normalizeNote(r.note);
+  if(noteText){
+   const noteEl=document.createElement('span');
+   noteEl.className='entry-note';
+   noteEl.textContent=noteText;
+   left.append(noteEl);
+  }
+
+  const right=document.createElement('div');right.className='entry-actions';
   const val=document.createElement('strong');val.textContent=`+${r.count} 笋`;
-  const button=document.createElement('button');button.className='danger';button.textContent='删除';
+
+  const noteBtn=document.createElement('button');
+  noteBtn.className='ghost';
+  noteBtn.textContent=noteText?'改备注':'备注';
+  noteBtn.onclick=async()=>{
+   const next=prompt(`修改 ${r.date} 的备注（留空可清除）：`,noteText);
+   if(next===null)return;
+   const cleaned=normalizeNote(next);
+   await putMany([{...r,note:cleaned}]);
+   await render();
+   showToast(cleaned?`已更新 ${r.date} 的备注`:`已清除 ${r.date} 的备注`);
+  };
+
+  const button=document.createElement('button');
+  button.className='danger';
+  button.textContent='删除';
   button.onclick=async()=>{
    if(!confirm(`删除 ${r.date} 的记录？`))return;
    await del(r.date);
@@ -306,7 +338,7 @@ async function render(){
    await render();
    showToast(`已删除 ${r.date} 的记录`);
   };
-  right.append(val,button);div.append(left,right);hist.append(div);
+  right.append(val,noteBtn,button);div.append(left,right);hist.append(div);
  });
  draw(rows);
  drawRate(rows);
@@ -326,8 +358,9 @@ function draw(rows){
  const pts=rows.map((r,i)=>({x:rows.length===1?L+pw/2:L+pw*i/(rows.length-1),y:T+ph*(1-r.count/top),r}));
  if(pts.length>1)svg.append(svgEl('polyline',{points:pts.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'#a3e635','stroke-width':3,'stroke-linecap':'round','stroke-linejoin':'round'}));
  pts.forEach(p=>{
+  const noteSuffix=normalizeNote(p.r.note)?`（${normalizeNote(p.r.note)}）`:'';
   const c=svgEl('circle',{cx:p.x,cy:p.y,r:4.5,fill:'#a3e635',stroke:'#151d30','stroke-width':2});
-  c.append(svgEl('title',{},`${p.r.date}：新增 ${p.r.count} 笋`));
+  c.append(svgEl('title',{},`${p.r.date}：新增 ${p.r.count} 笋${noteSuffix}`));
   svg.append(c);
  });
  const labels=rows.length<=7?rows:rows.filter((_,i)=>i===0||i===rows.length-1||i%Math.ceil(rows.length/5)===0);
@@ -372,6 +405,7 @@ $('add').onclick=async()=>{
  try{
   const date=$('date').value;
   const raw=$('amount').value.trim();
+  const note=normalizeNote($('note').value);
 
   if(!date||raw===''||!/^\d+$/.test(raw)){
    alert('请输入有效日期和行囊内当前显示的累计笋数');
@@ -389,9 +423,11 @@ $('add').onclick=async()=>{
   const snapshot=validCounts(old?.bambooCounts)
    ?old.bambooCounts
    :(old?null:bambooCounts);
+  const finalNote=note||(old?normalizeNote(old.note):'');
 
   const draftRecord={
    date,
+   note:finalNote,
    count:0,
    cumulative,
    bambooCounts:snapshot?{...snapshot}:null,
@@ -405,6 +441,7 @@ $('add').onclick=async()=>{
 
   await putMany(recalculated);
   $('amount').value='';
+  $('note').value='';
   await render();
   showToast(`已保存！${date} 新增 ${savedTarget.count} 笋`);
  }catch(e){
@@ -429,7 +466,7 @@ $('importFile').onchange=async e=>{
   if(!confirm('导入将合并备份记录；相同日期以备份中的记录覆盖。继续？'))return;
   const existing=await all();
   const map=new Map(existing.map(r=>[r.date,r]));
-  for(const r of obj.records)map.set(r.date,r);
+  for(const r of obj.records)map.set(r.date,{...r,note:normalizeNote(r.note)});
   const merged=[...map.values()].sort((a,b)=>a.date.localeCompare(b.date));
   const recalculated=recalculateTimeline(merged);
   await putMany(recalculated);
@@ -456,4 +493,3 @@ $('importFile').onchange=async e=>{
 </script>
 </body>
 </html>
-
